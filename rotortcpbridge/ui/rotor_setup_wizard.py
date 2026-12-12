@@ -51,7 +51,15 @@ from .rotor_link_panel import RotorLinkPanel
 from .settings_controller_tab import ControllerHwTab
 from .settings_network_tab import NetworkModulesTab
 from .settings_weather_tab import WeatherThresholdsTab
-from ..axis_link import axis_endpoint_from_cfg, ensure_axis_tcp_link
+from ..axis_link import (
+    axis_com_port_from_cfg,
+    axis_endpoint_from_cfg,
+    axis_link_mode_from_cfg,
+    dual_axis_link_active,
+    ensure_axis_tcp_link,
+    store_axis_endpoint,
+    store_axis_link_mode,
+)
 from ..rs485_protocol import BROADCAST_DST
 from ..controller_hw_io import (
     apply_settings_to_controller_tab,
@@ -90,6 +98,8 @@ from ..rotor_setup_steps import (
     mot_inv_allowed,
     parse_encoder_type,
     parse_endstc,
+    rotor_type_choices,
+    setenczero_allowed,
     setenczero_primary,
     antenna_names_allowed,
     strom_ma_to_mv,
@@ -387,6 +397,7 @@ class ConnectionPage(QWizardPage):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(_scroll(inner))
         self._link.cb_hw_mode.currentIndexChanged.connect(lambda _i: self._mode_ui())
+        self._link.cb_hw_mode_el.currentIndexChanged.connect(lambda _i: self._mode_ui())
         self._load_from_cfg()
         self._mode_ui()
 
@@ -438,12 +449,13 @@ class ConnectionPage(QWizardPage):
             pass
 
     def _store_axis_endpoint(self, axis: str, host: str, port: int) -> None:
-        ui = self.wiz.cfg.setdefault("ui", {})
-        eps = ui.setdefault("setup_axis_endpoints", {})
-        if not isinstance(eps, dict):
-            eps = {}
-            ui["setup_axis_endpoints"] = eps
-        eps[str(axis)] = {"host": str(host or "").strip(), "port": int(port)}
+        """Host/Port speichern ohne com_port/mode anderer Keys zu löschen."""
+        try:
+            port_i = int(port)
+        except Exception:
+            port_i = 8886
+        store_axis_endpoint(self.wiz.cfg, axis, host, port_i)
+        store_axis_link_mode(self.wiz.cfg, axis, "tcp")
 
     def _on_apply_module_link(self, host: str, port: int) -> None:
         self._link.set_tcp_endpoint(host, port)
@@ -452,9 +464,22 @@ class ConnectionPage(QWizardPage):
             port_i = int(port)
         except Exception:
             port_i = 8886
-        self.lbl_status.setText(
-            t("settings.network_apply_link_done", host=str(host or "").strip(), port=port_i)
+        self._bus_ids.apply_to_cfg(self.wiz.cfg)
+        self._link.apply_to_cfg(self.wiz.cfg)
+        if callable(self.wiz.save_cfg_cb):
+            self.wiz.save_cfg_cb(self.wiz.cfg)
+        ok, detail = self._open_transport(timeout_s=5.0)
+        base = t(
+            "settings.network_apply_link_done",
+            host=str(host or "").strip(),
+            port=port_i,
         )
+        if ok:
+            self.lbl_status.setText(base + " — " + t("setup.conn_ok"))
+        else:
+            self.lbl_status.setText(
+                base + " — " + t("setup.conn_apply_err", err=detail or "offline")
+            )
 
     def _on_apply_axis_link(self, host: str, port: int, axis: str) -> None:
         axis = str(axis or "az").strip().lower()
@@ -467,18 +492,30 @@ class ConnectionPage(QWizardPage):
             port_i = int(port)
         except Exception:
             port_i = 8886
-        self.lbl_status.setText(
-            t(
-                "settings.network_apply_axis_done",
-                axis=axis.upper(),
-                host=str(host or "").strip(),
-                port=port_i,
-            )
-        )
+        # Sofort Transport für diese Achse öffnen (ohne Slave-ID).
+        self._bus_ids.apply_to_cfg(self.wiz.cfg)
+        self._link.apply_to_cfg(self.wiz.cfg)
         if callable(self.wiz.save_cfg_cb):
-            self._bus_ids.apply_to_cfg(self.wiz.cfg)
-            self._link.apply_to_cfg(self.wiz.cfg)
             self.wiz.save_cfg_cb(self.wiz.cfg)
+        ok, detail = ensure_axis_tcp_link(
+            self.wiz.ctrl,
+            self.wiz.cfg,
+            axis,
+            save_cfg_cb=self.wiz.save_cfg_cb,
+            timeout_s=5.0,
+        )
+        done = t(
+            "settings.network_apply_axis_done",
+            axis=axis.upper(),
+            host=str(host or "").strip(),
+            port=port_i,
+        )
+        if ok:
+            self.lbl_status.setText(done + " — " + t("setup.conn_ok"))
+        else:
+            self.lbl_status.setText(
+                done + " — " + t("setup.conn_apply_err", err=detail or "offline")
+            )
 
     def _load_from_cfg(self) -> None:
         self._bus_ids.set_cfg(self.wiz.cfg)
@@ -488,8 +525,16 @@ class ConnectionPage(QWizardPage):
         self._sync_axis_apply_buttons()
 
     def _mode_ui(self) -> None:
-        mode = str(self._link.cb_hw_mode.currentData() or "com")
-        show_tcp = mode in ("tcp", "udp")
+        az_mode = str(self._link.cb_hw_mode.currentData() or "com")
+        el_mode = str(self._link.cb_hw_mode_el.currentData() or "com")
+        el_on = False
+        try:
+            el_on = bool(self._bus_ids.enable_el())
+        except Exception:
+            el_on = True
+        show_tcp = az_mode in ("tcp", "udp") or (
+            el_on and el_mode in ("tcp", "udp")
+        )
         self.gb_network.setVisible(show_tcp)
         if show_tcp:
             self._sync_network_cfg()
@@ -504,62 +549,93 @@ class ConnectionPage(QWizardPage):
             except Exception:
                 pass
 
-    def _apply_conn(self) -> None:
+    def _open_transport(self, *, timeout_s: float = 5.0) -> tuple[bool, str]:
+        """COM/TCP öffnen — nur Transport, keine Rotor-Telegramme / keine Slave-ID."""
+        ctrl = self.wiz.ctrl
+        rb = self.wiz.cfg.get("rotor_bus") or {}
+        en_az = bool(rb.get("enable_az", True))
+        en_el = bool(rb.get("enable_el", False))
+
+        # Master/Enable live — Slave-IDs bewusst nicht (werden auf der ID-Seite gesetzt).
+        if ctrl is not None:
+            try:
+                ctrl.master_id = int(rb.get("master_id", 0) or 0)
+                ctrl.enable_az = en_az
+                ctrl.enable_el = en_el
+            except Exception:
+                pass
+
+        axes: list[str] = []
+        if en_az:
+            axes.append("az")
+        if en_el:
+            axes.append("el")
+        if not axes:
+            return False, "no axis"
+
+        # Dual/Mixed: beide aktiven Achsen öffnen; sonst Primärachse.
+        want_axes = axes
+        if not dual_axis_link_active(self.wiz.cfg):
+            want_axes = [axes[0]]
+
+        details: list[str] = []
+        for axis in want_axes:
+            ok, detail = ensure_axis_tcp_link(
+                ctrl,
+                self.wiz.cfg,
+                axis,
+                save_cfg_cb=self.wiz.save_cfg_cb,
+                timeout_s=timeout_s,
+            )
+            if not ok:
+                return False, detail
+            details.append(str(detail or axis))
+        return True, " · ".join(details)
+
+    def _apply_conn(self) -> bool:
         err = self._bus_ids.validation_error()
         if err:
             self.lbl_status.setText(err)
             QMessageBox.warning(self, t("setup.title"), err)
-            return
+            return False
         self._bus_ids.apply_to_cfg(self.wiz.cfg)
         self._link.apply_to_cfg(self.wiz.cfg)
-        hl = self.wiz.cfg.get("hardware_link") or {}
-        mode = str(hl.get("mode", "com"))
-        if mode in ("tcp", "udp"):
+        az_mode = axis_link_mode_from_cfg(self.wiz.cfg, "az")
+        el_mode = axis_link_mode_from_cfg(self.wiz.cfg, "el")
+        if az_mode in ("tcp", "udp") or el_mode in ("tcp", "udp"):
             try:
                 self._network_tab.apply_to_cfg(self.wiz.cfg)
             except Exception:
                 pass
         if callable(self.wiz.save_cfg_cb):
             self.wiz.save_cfg_cb(self.wiz.cfg)
-        # Nur Master/Enable live übernehmen — gewünschte Slave-IDs erst nach
-        # erfolgreichem SETID/SETROTORID auf der nächsten Seite (sonst pollt die
-        # App bereits die neue ID, während der Rotor noch die alte hat).
-        ctrl = self.wiz.ctrl
-        if ctrl is not None:
-            rb = self.wiz.cfg.get("rotor_bus") or {}
-            try:
-                ctrl.master_id = int(rb.get("master_id", 0) or 0)
-                ctrl.enable_az = bool(rb.get("enable_az", True))
-                ctrl.enable_el = bool(rb.get("enable_el", False))
-            except Exception:
-                pass
-        hw = getattr(ctrl, "hw", None) if ctrl else None
-        if hw is not None and hasattr(hw, "update_cfg"):
-            try:
-                hw.update_cfg(hl)
-            except Exception as e:
-                self.lbl_status.setText(t("setup.conn_apply_err", err=e))
-                return
-        QTimer.singleShot(400, self._check_conn)
 
-    def _check_conn(self) -> None:
-        hw = getattr(self.wiz.ctrl, "hw", None) if self.wiz.ctrl else None
-        ok = False
-        try:
-            ok = bool(hw and hw.is_connected())
-        except Exception:
-            ok = False
+        self.lbl_status.setText(t("setup.conn_hint"))
+        ok, detail = self._open_transport(timeout_s=5.0)
+        if ok:
+            self.lbl_status.setText(t("setup.conn_ok"))
+            return True
         self.lbl_status.setText(
-            t("setup.conn_ok") if ok else t("setup.conn_offline")
+            t("setup.conn_offline")
+            if detail in ("offline", "")
+            else t("setup.conn_apply_err", err=detail)
         )
+        return False
 
     def validatePage(self) -> bool:
         err = self._bus_ids.validation_error()
         if err:
             QMessageBox.warning(self, t("setup.title"), err)
             return False
-        self._apply_conn()
-        return self._bus_ids.validation_error() is None
+        # Weiter nur wenn Transport steht — ID-Vergabe folgt auf der nächsten Seite.
+        if not self._apply_conn():
+            QMessageBox.warning(
+                self,
+                t("setup.title"),
+                t("setup.conn_offline"),
+            )
+            return False
+        return True
 
 
 class RotorIdsAssignPage(QWizardPage):
@@ -617,6 +693,10 @@ class RotorIdsAssignPage(QWizardPage):
     def initializePage(self) -> None:
         self._refresh_labels()
         self.lbl_status.setText("")
+        # Transport sicherstellen (COM/TCP), ohne schon mit einer Slave-ID zu sprechen.
+        rb = self._rb()
+        axis = "az" if bool(rb.get("enable_az", True)) else "el"
+        self._ensure_link_for_axis(axis)
 
     def _rb(self) -> dict:
         return self.wiz.cfg.get("rotor_bus") if isinstance(self.wiz.cfg.get("rotor_bus"), dict) else {}
@@ -624,30 +704,44 @@ class RotorIdsAssignPage(QWizardPage):
     def _endpoint(self, axis: str) -> tuple[str, int]:
         return axis_endpoint_from_cfg(self.wiz.cfg, axis)
 
+    def _axis_ep_label(self, axis: str, *, enabled: bool) -> str:
+        if not enabled:
+            return ""
+        mode = axis_link_mode_from_cfg(self.wiz.cfg, axis)
+        if mode == "com":
+            com = axis_com_port_from_cfg(self.wiz.cfg, axis) or "—"
+            key = "setup.rotor_ids_az_com" if axis == "az" else "setup.rotor_ids_el_com"
+            return t(key, port=com)
+        host, port = self._endpoint(axis)
+        key = "setup.rotor_ids_az_ep" if axis == "az" else "setup.rotor_ids_el_ep"
+        return t(key, host=host or "—", port=port)
+
     def _refresh_labels(self) -> None:
         rb = self._rb()
         en_az = bool(rb.get("enable_az", True))
         en_el = bool(rb.get("enable_el", False))
         az_id = int(rb.get("slave_az", 20) or 20)
         el_id = int(rb.get("slave_el", 21) or 21)
-        az_h, az_p = self._endpoint("az")
-        el_h, el_p = self._endpoint("el")
-        mode = str((self.wiz.cfg.get("hardware_link") or {}).get("mode", "com")).lower()
-        self.lbl_az_ep.setText(
-            t("setup.rotor_ids_az_ep", host=az_h or "—", port=az_p) if en_az else ""
-        )
-        self.lbl_el_ep.setText(
-            t("setup.rotor_ids_el_ep", host=el_h or "—", port=el_p) if en_el else ""
-        )
+        az_mode = axis_link_mode_from_cfg(self.wiz.cfg, "az")
+        el_mode = axis_link_mode_from_cfg(self.wiz.cfg, "el")
+        self.lbl_az_ep.setText(self._axis_ep_label("az", enabled=en_az))
+        self.lbl_el_ep.setText(self._axis_ep_label("el", enabled=en_el))
         self.btn_az.setVisible(en_az)
         self.btn_el.setVisible(en_el)
         self.btn_az.setText(t("setup.rotor_ids_btn_az", id=az_id))
         self.btn_el.setText(t("setup.rotor_ids_btn_el", id=el_id))
         warn = ""
-        if mode == "com" and en_az and en_el:
-            warn = t("setup.rotor_ids_com_warn")
-        elif en_az and en_el and az_h and el_h and az_h == el_h and az_p == el_p:
-            warn = t("setup.rotor_ids_same_ip_warn")
+        if en_az and en_el:
+            if az_mode == "com" and el_mode == "com":
+                az_com = axis_com_port_from_cfg(self.wiz.cfg, "az")
+                el_com = axis_com_port_from_cfg(self.wiz.cfg, "el")
+                if az_com and el_com and az_com == el_com:
+                    warn = t("setup.rotor_ids_com_warn")
+            elif az_mode in ("tcp", "udp") and el_mode in ("tcp", "udp"):
+                az_h, az_p = self._endpoint("az")
+                el_h, el_p = self._endpoint("el")
+                if az_h and el_h and az_h == el_h and az_p == el_p:
+                    warn = t("setup.rotor_ids_same_ip_warn")
         self.lbl_warn.setText(warn)
 
     def _confirm_broadcast(self) -> bool:
@@ -668,9 +762,14 @@ class RotorIdsAssignPage(QWizardPage):
         return mb.exec() == QMessageBox.StandardButton.Ok
 
     def _ensure_link_for_axis(self, axis: str) -> bool:
-        """Immer die für die Achse übernommene IP nutzen — Broadcast geht nur dort an."""
+        """Transport für die Achse: COM oder die übernommene IP (Broadcast geht nur dort an)."""
+        mode = axis_link_mode_from_cfg(self.wiz.cfg, axis)
         host, port = self._endpoint(axis)
-        if host:
+        if mode == "com":
+            com = axis_com_port_from_cfg(self.wiz.cfg, axis)
+            if com:
+                self.lbl_status.setText(t("setup.rotor_ids_connecting_com", port=com))
+        elif host:
             self.lbl_status.setText(
                 t("setup.rotor_ids_connecting", host=host, port=int(port))
             )
@@ -689,6 +788,8 @@ class RotorIdsAssignPage(QWizardPage):
             )
         elif detail == "offline":
             self.lbl_status.setText(t("setup.ctrl_test_offline"))
+        elif detail == "no com port":
+            self.lbl_status.setText(t("setup.rotor_ids_need_com"))
         elif detail == "no axis endpoint":
             self.lbl_status.setText(t("setup.rotor_ids_need_ep", axis=axis.upper()))
         else:
@@ -772,7 +873,17 @@ class RotorIdsAssignPage(QWizardPage):
         self.btn_az.setEnabled(False)
         self.btn_el.setEnabled(False)
         host, port = self._endpoint(axis)
-        ep_note = f"{host}:{port}" if host else "COM"
+        hl = (
+            self.wiz.cfg.get("hardware_link")
+            if isinstance(self.wiz.cfg.get("hardware_link"), dict)
+            else {}
+        )
+        mode = str(hl.get("mode", "com") or "com").strip().lower()
+        if mode == "com":
+            com = str(hl.get("com_port") or "").strip()
+            ep_note = com or "COM"
+        else:
+            ep_note = f"{host}:{port}" if host else "COM"
 
         def _finish_fail(msg: str) -> None:
             def apply():
@@ -1396,6 +1507,7 @@ class DrivePage(QWizardPage, _CmdMixin):
         self.cb_rtype.currentIndexChanged.connect(self._on_rtype_changed)
 
     def initializePage(self) -> None:
+        self._refresh_rtype_choices()
         self._refresh_homing_visibility()
         self.lbl_drive_hint.setText(t("setup.drive_hint"))
         self._apply_defaults_to_ui()
@@ -1403,8 +1515,8 @@ class DrivePage(QWizardPage, _CmdMixin):
         self._read_from_rotor()
 
     def _homing_fields_visible(self) -> bool:
-        """Homing-PWM nur bei Encoder 1–3 sinnvoll (nicht Inklinometer Typ 4)."""
-        return int(self.wiz.enc_type or 0) != 4
+        """Homing-PWM nur bei Encoder 1–3 sinnvoll (nicht Inklinometer Typ 4/5)."""
+        return int(self.wiz.enc_type or 0) in (1, 2, 3)
 
     def _refresh_homing_visibility(self) -> None:
         show = self._homing_fields_visible()
@@ -1412,6 +1524,38 @@ class DrivePage(QWizardPage, _CmdMixin):
         self._lbl_homepwm.setVisible(show)
         self.sp_seek.setVisible(show)
         self._lbl_seek.setVisible(show)
+
+    def _refresh_rtype_choices(self) -> None:
+        """Rotortyp-Combo nach Encoder: Typ 5 nur 90°/180°."""
+        allowed = set(rotor_type_choices(self.wiz.enc_type))
+        labels = {
+            1: t("setup.rtype_360"),
+            2: t("setup.rtype_90"),
+            3: t("setup.rtype_180"),
+        }
+        prev = None
+        try:
+            prev = int(self.cb_rtype.currentData())
+        except (TypeError, ValueError):
+            prev = None
+        self._loading = True
+        try:
+            self.cb_rtype.clear()
+            for rt in (1, 2, 3):
+                if rt in allowed:
+                    self.cb_rtype.addItem(labels[rt], rt)
+            # Vorherige Auswahl behalten, falls noch erlaubt
+            idx = 0
+            if prev is not None:
+                for i in range(self.cb_rtype.count()):
+                    if int(self.cb_rtype.itemData(i)) == prev:
+                        idx = i
+                        break
+            if self.cb_rtype.count() > 0:
+                self.cb_rtype.setCurrentIndex(idx)
+            self._rtype_prev_idx = int(self.cb_rtype.currentIndex())
+        finally:
+            self._loading = False
 
     def _apply_defaults_to_ui(self) -> None:
         d = drive_defaults(self.wiz.enc_type, self.wiz.axis_role)
@@ -1440,10 +1584,12 @@ class DrivePage(QWizardPage, _CmdMixin):
         try:
             rt = vals.get("rotor_type")
             if rt is not None:
-                for i in range(self.cb_rtype.count()):
-                    if int(self.cb_rtype.itemData(i)) == int(rt):
-                        self.cb_rtype.setCurrentIndex(i)
-                        break
+                allowed = set(rotor_type_choices(self.wiz.enc_type))
+                if int(rt) in allowed:
+                    for i in range(self.cb_rtype.count()):
+                        if int(self.cb_rtype.itemData(i)) == int(rt):
+                            self.cb_rtype.setCurrentIndex(i)
+                            break
             if vals.get("begin_dg") is not None:
                 self.sp_begin.setValue(float(vals["begin_dg"]))
             if vals.get("max_dg") is not None:
@@ -2325,7 +2471,7 @@ class CalPage(QWizardPage, _CmdMixin):
         self.scroll_flow = _scroll(self.box_flow)
         root.addWidget(self.scroll_flow, 1)
 
-        # --- Inklinometer (Encoder-Typ 4) ------------------------------------
+        # --- Inklinometer (Encoder-Typ 4/5) ----------------------------------
         # Keine Teil-Editoren hier: alle Werte im Inclinometer-Setup-Fenster.
         self.box_inc = QGroupBox(t("setup.cal_inc_group"))
         il_root = QVBoxLayout(self.box_inc)
@@ -3283,8 +3429,12 @@ class CalPage(QWizardPage, _CmdMixin):
     def _open_inc_win(self) -> None:
         from .inclinometer_config_window import InclinometerConfigWindow
 
+        et = int(self.wiz.enc_type or 4)
         win = InclinometerConfigWindow(
-            self, ctrl=self.wiz.ctrl, get_dst=self.wiz.slave_dst
+            self,
+            ctrl=self.wiz.ctrl,
+            get_dst=self.wiz.slave_dst,
+            encoder_type=et,
         )
         win.show()
 
@@ -3343,12 +3493,15 @@ class ZeroRefPage(QWizardPage, _CmdMixin):
         et, es = self.wiz.enc_type, self.wiz.endstc
         self.btn_homing.setVisible(homing_setref_allowed(et, es))
         self.btn_manual.setVisible(manual_setref_allowed(et, es))
-        self.btn_ssi.setVisible(setenczero_primary(et))
+        # SSI (Typ 3) und HH12 (Typ 5): Soft-Zero über denselben Button.
+        self.btn_ssi.setVisible(setenczero_allowed(et))
         # ZeroRef-JOG nur ohne Endschalter (Typ 1/2); Richtungs-JOG sitzt auf CalPage.
         j = manual_setref_allowed(et, es)
         self.btn_ccw.setVisible(j)
         self.btn_cw.setVisible(j)
-        if inclinometer_cal_allowed(et):
+        if et == 5:
+            self.lbl.setText(t("setup.zero_hint_hh12"))
+        elif inclinometer_cal_allowed(et):
             self.lbl.setText(t("setup.zero_hint_inc"))
         elif setenczero_primary(et):
             self.lbl.setText(t("setup.zero_hint_ssi"))
@@ -3900,7 +4053,7 @@ class DonePage(QWizardPage):
         }.get(mode, mode or "—")
 
         enc = wiz.enc_type
-        enc_txt = t(f"setup.enc_{enc}") if enc in (1, 2, 3, 4) else "—"
+        enc_txt = t(f"setup.enc_{enc}") if enc in (1, 2, 3, 4, 5) else "—"
         endst = wiz.endstc
         endst_txt = t(f"setup.endst_{endst}") if endst in (0, 1, 2) else "—"
         axis = str(wiz.axis_role or "").upper() or "—"
@@ -3925,26 +4078,36 @@ class DonePage(QWizardPage):
             ],
         )
 
-        mode_hl = str(hl.get("mode") or "com").lower()
-        if mode_hl == "com":
-            link_txt = f"COM {hl.get('com_port') or '—'} @ {hl.get('baudrate') or '—'}"
-        elif mode_hl in ("tcp", "udp"):
-            try:
-                from ..axis_link import axis_endpoint_from_cfg, dual_axis_tcp_active
+        def _done_axis_link(axis: str) -> str:
+            amode = axis_link_mode_from_cfg(cfg, axis)
+            if amode == "com":
+                com = axis_com_port_from_cfg(cfg, axis) or hl.get("com_port") or "—"
+                return f"COM {com}"
+            ah, ap = axis_endpoint_from_cfg(cfg, "az" if axis == "az" else "el")
+            if axis == "az" and not ah:
+                ah = str(hl.get("tcp_ip") or "") or "—"
+                ap = int(hl.get("tcp_port") or ap or 8886)
+            return f"{amode.upper()} {ah or '—'}:{ap}"
 
-                az_h, az_p = axis_endpoint_from_cfg(cfg, "az")
-                if dual_axis_tcp_active(cfg):
-                    el_h, el_p = axis_endpoint_from_cfg(cfg, "el")
-                    link_txt = (
-                        f"{mode_hl.upper()} AZ {az_h or '—'}:{az_p} · "
-                        f"EL {el_h or '—'}:{el_p}"
-                    )
-                else:
-                    link_txt = f"{mode_hl.upper()} {az_h or hl.get('tcp_ip') or '—'}:{az_p or hl.get('tcp_port') or '—'}"
-            except Exception:
-                link_txt = f"{mode_hl.upper()} {hl.get('tcp_ip') or '—'}:{hl.get('tcp_port') or '—'}"
-        else:
-            link_txt = f"{mode_hl.upper()} {hl.get('tcp_ip') or '—'}:{hl.get('tcp_port') or '—'}"
+        try:
+            baud = hl.get("baudrate") or "—"
+            if dual_axis_link_active(cfg):
+                link_txt = (
+                    f"AZ {_done_axis_link('az')} · EL {_done_axis_link('el')} "
+                    f"@ {baud}"
+                )
+            else:
+                primary = "az" if bool(rb.get("enable_az", True)) else "el"
+                link_txt = f"{_done_axis_link(primary)} @ {baud}"
+        except Exception:
+            mode_hl = str(hl.get("mode") or "com").lower()
+            if mode_hl == "com":
+                link_txt = f"COM {hl.get('com_port') or '—'} @ {hl.get('baudrate') or '—'}"
+            else:
+                link_txt = (
+                    f"{mode_hl.upper()} {hl.get('tcp_ip') or '—'}:"
+                    f"{hl.get('tcp_port') or '—'}"
+                )
         self._section(
             t("setup.done_sec_bus"),
             [
@@ -4368,14 +4531,14 @@ class CommissioningWizard(QWizard):
                     hw.update_cfg(self.cfg.get("hardware_link") or {})
                 try:
                     from ..axis_link import (
-                        dual_axis_tcp_active,
+                        dual_axis_link_active,
                         ensure_setup_axis_endpoints,
                         link_cfg_for_axis,
                     )
                     from ..hardware_client import HardwareClient
 
                     ensure_setup_axis_endpoints(self.cfg)
-                    if dual_axis_tcp_active(self.cfg) and self.ctrl is not None:
+                    if dual_axis_link_active(self.cfg) and self.ctrl is not None:
                         el_cfg = link_cfg_for_axis(self.cfg, "el")
                         el_hw = getattr(self.ctrl, "el_hw", None)
                         if el_hw is None:
@@ -4385,6 +4548,9 @@ class CommissioningWizard(QWizard):
                         else:
                             el_hw.update_cfg(el_cfg)
                         self.ctrl.set_el_link(el_hw)
+                        hw = getattr(self.ctrl, "hw", None)
+                        if hw is not None and hasattr(hw, "update_cfg"):
+                            hw.update_cfg(link_cfg_for_axis(self.cfg, "az"))
                     elif self.ctrl is not None:
                         el_hw = getattr(self.ctrl, "el_hw", None)
                         if el_hw is not None:

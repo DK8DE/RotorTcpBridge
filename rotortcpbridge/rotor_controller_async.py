@@ -999,7 +999,7 @@ class RotorControllerAsyncMixin(_RotorPollingHost):
                         if axis_name == "EL":
                             self.encoder_type_el = new_type
                             self.encoder_type_el_known = True
-                            if new_type in (3, 4):
+                            if new_type in (3, 4, 5):
                                 try:
                                     self._apply_abs_encoder_referenced("EL")
                                 except Exception:
@@ -1023,7 +1023,7 @@ class RotorControllerAsyncMixin(_RotorPollingHost):
                             self.drive_ready()
                         except Exception:
                             pass
-                        if new_type in (3, 4):
+                        if new_type in (3, 4, 5):
                             try:
                                 self._apply_abs_encoder_referenced("AZ")
                             except Exception:

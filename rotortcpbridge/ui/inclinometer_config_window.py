@@ -1,4 +1,4 @@
-"""Inklinometer-Konfiguration (SETINC*/GETINC*) für Encoder-Typ 4."""
+"""Inklinometer-Konfiguration (SETINC*/GETINC*) für Encoder-Typ 4/5."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from ..app_icon import get_app_icon
 from ..command_catalog import command_specs, format_cmd_tooltip
 from ..i18n import format_tooltip, t
 from ..rotor_backup import get_params_for_get
+from ..rotor_setup_steps import inc_cmd_allowed
 
 
 _LABEL_MIN_W = 170
@@ -38,15 +39,15 @@ _TIMEOUT_S = 1.5
 _LIVE_DG_MS = 200
 _LIVE_DG_TIMEOUT_S = 0.6
 
-# Katalog-Hilfetexte wiederholen „nur Typ 4“ — im dedizierten Fenster überflüssig.
+# Katalog-Hilfetexte wiederholen „nur Typ 4/5“ — im dedizierten Fenster überflüssig.
 _TYPE4_TIP_RE = re.compile(
-    r"\s*(?:Nur bei Encoder-Typ 4|Only with encoder type 4)\.?",
+    r"\s*(?:Nur bei Encoder-Typ 4(?:/5)?|Only with encoder type 4(?:/5)?)\.?",
     re.IGNORECASE,
 )
 
 
 def _tip_for_inc_window(tip: str) -> str:
-    """Tooltip für dieses Fenster: Typ-4-Hinweis entfernen (Fenster gilt nur dafür)."""
+    """Tooltip für dieses Fenster: Typ-4/5-Hinweis entfernen (Fenster gilt nur dafür)."""
     s = _TYPE4_TIP_RE.sub("", str(tip or ""))
     # Doppelte Leerzeichen / leere Zeilen nach dem Strip bereinigen
     s = re.sub(r"[ \t]{2,}", " ", s)
@@ -100,7 +101,7 @@ _INT_RANGES: dict[str, tuple[int, int]] = {
 
 
 class InclinometerConfigWindow(QDialog):
-    """Konfigurationsfenster für alle setzbaren Inklinometer-Parameter."""
+    """Konfigurationsfenster für setzbare Inklinometer-Parameter (Typ 4 alle, Typ 5 Teilmenge)."""
 
     sig_get_result = Signal(str, str, str)  # get_cmd, params, err
     sig_send_result = Signal(str, str, str)  # set_cmd, params, err
@@ -111,10 +112,15 @@ class InclinometerConfigWindow(QDialog):
         *,
         ctrl: Any | None = None,
         get_dst: Optional[Callable[[], int]] = None,
+        encoder_type: int = 4,
     ) -> None:
         super().__init__(parent)
         self.ctrl = ctrl
         self._get_dst = get_dst or (lambda: 0)
+        try:
+            self.encoder_type = int(encoder_type)
+        except (TypeError, ValueError):
+            self.encoder_type = 4
         self._spec_by_name = {c.name: c for c in command_specs()}
         self._param_rows: dict[str, tuple[QWidget, QPushButton]] = {}
         self._send_inflight: set[tuple[int, str]] = set()
@@ -123,11 +129,12 @@ class InclinometerConfigWindow(QDialog):
         self._live_dg_batch_id = 0
         self._reading_all = False
 
-        self.setWindowTitle(t("inc.title"))
+        title_key = "inc.title_hh12" if self.encoder_type == 5 else "inc.title"
+        self.setWindowTitle(t(title_key))
         self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
         self.setWindowIcon(get_app_icon())
         self.setMinimumSize(480, 520)
-        self.resize(520, 640)
+        self.resize(520, 640 if self.encoder_type != 5 else 420)
 
         outer = QVBoxLayout(self)
         outer.setSpacing(8)
@@ -140,11 +147,24 @@ class InclinometerConfigWindow(QDialog):
         root = QVBoxLayout(body)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
-        root.addWidget(self._build_group(t("inc.group_info"), _ROWS_INFO))
-        root.addWidget(self._build_group(t("inc.group_mount"), _ROWS_MOUNT))
-        root.addWidget(self._build_group(t("inc.group_sensor"), _ROWS_SENSOR))
-        root.addWidget(self._build_group(t("inc.group_shock"), _ROWS_SHOCK))
-        root.addWidget(self._build_group(t("inc.group_diag"), _ROWS_DIAG))
+        for title_key_g, rows in (
+            ("inc.group_info", _ROWS_INFO),
+            ("inc.group_mount", _ROWS_MOUNT),
+            ("inc.group_sensor", _ROWS_SENSOR),
+            ("inc.group_shock", _ROWS_SHOCK),
+            ("inc.group_diag", _ROWS_DIAG),
+        ):
+            filtered = self._filter_rows(rows)
+            if not filtered:
+                continue
+            root.addWidget(self._build_group(t(title_key_g), filtered))
+        if self.encoder_type == 5:
+            btn_zero = QPushButton(t("inc.btn_soft_zero"))
+            btn_zero.setAutoDefault(False)
+            btn_zero.setDefault(False)
+            btn_zero.setToolTip(t("inc.btn_soft_zero_tip"))
+            btn_zero.clicked.connect(self._on_soft_zero)
+            root.addWidget(btn_zero)
         root.addStretch(1)
 
         sc = QScrollArea()
@@ -179,6 +199,21 @@ class InclinometerConfigWindow(QDialog):
         self._live_timer.setInterval(_LIVE_DG_MS)
         self._live_timer.timeout.connect(self._poll_live_dg)
 
+    def _filter_rows(
+        self, rows: list[tuple[str, str, str, str]]
+    ) -> list[tuple[str, str, str, str]]:
+        """Bei Typ 5 nur erlaubte INC*-Befehle; Typ 4 unverändert."""
+        if self.encoder_type != 5:
+            return list(rows)
+        out: list[tuple[str, str, str, str]] = []
+        for row in rows:
+            _lk, set_cmd, get_cmd, _kind = row
+            ok_get = inc_cmd_allowed(5, get_cmd) if get_cmd else False
+            ok_set = (not set_cmd) or inc_cmd_allowed(5, set_cmd)
+            if ok_get and ok_set:
+                out.append(row)
+        return out
+
     def _set_window_open(self, open_: bool) -> None:
         ctrl = self.ctrl
         if ctrl is not None and hasattr(ctrl, "set_inclinometer_window_open"):
@@ -186,7 +221,13 @@ class InclinometerConfigWindow(QDialog):
                 ctrl.set_inclinometer_window_open(bool(open_))
             except Exception:
                 pass
-        if open_ and ctrl is not None and hasattr(ctrl, "_note_inclinometer_present"):
+        # Typ-4-Sensor: SHKER-Idle freischalten. Typ 5 (HH12) hat kein Shock-Polling.
+        if (
+            open_
+            and self.encoder_type == 4
+            and ctrl is not None
+            and hasattr(ctrl, "_note_inclinometer_present")
+        ):
             try:
                 ctrl._note_inclinometer_present()
             except Exception:
@@ -214,6 +255,49 @@ class InclinometerConfigWindow(QDialog):
             ed, btn = self._add_row(grid, i, label_key, set_cmd, get_cmd, kind)
             self._param_rows[get_cmd] = (ed, btn)
         return gb
+
+    def _on_soft_zero(self) -> None:
+        """Typ 5: aktuelle Magnetlage als 0° (SETENCZERO)."""
+        if self.ctrl is None:
+            QMessageBox.warning(self, t("inc.title"), t("inc.hint_no_ctrl"))
+            return
+        try:
+            dst = int(self._get_dst() or 0)
+        except Exception:
+            dst = 0
+        if dst <= 0:
+            self.lbl_hint.setText(t("inc.hint_no_dst"))
+            return
+        key = (dst, "SETENCZERO")
+        if key in self._send_inflight:
+            return
+        self._send_inflight.add(key)
+        self.lbl_hint.setText(t("inc.hint_soft_zero"))
+
+        def done(tel, err) -> None:
+            self._send_inflight.discard(key)
+            if err or tel is None:
+                self.sig_send_result.emit("SETENCZERO", "", str(err or "keine Antwort"))
+            else:
+                self.sig_send_result.emit(
+                    "SETENCZERO",
+                    str(getattr(tel, "params", "") or "1"),
+                    "",
+                )
+
+        try:
+            self.ctrl.send_ui_command(
+                dst,
+                "SETENCZERO",
+                "1",
+                expect_prefix="ACK_SETENCZERO",
+                timeout_s=_TIMEOUT_S,
+                priority=0,
+                on_done=done,
+            )
+        except Exception as e:
+            self._send_inflight.discard(key)
+            QMessageBox.warning(self, t("inc.title"), t("cmd.msgbox_send_failed", err=e))
 
     def _add_row(
         self,

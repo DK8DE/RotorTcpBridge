@@ -1,8 +1,8 @@
 """Versions- und Metadaten für RotorTcpBridge."""
 
 APP_NAME = "RotorTcpBridge"
-APP_VERSION = "2.5.4"
-APP_DATE = "19.11.2026"
+APP_VERSION = "2.5.6"
+APP_DATE = "12.12.2026"
 APP_AUTHOR = "Jörg Körner DK8DE"
 APP_COPYRIGHT = "2026 Jörg Körner DK8DE"
 

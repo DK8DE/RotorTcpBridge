@@ -25,6 +25,11 @@ WARNINGS = {
     4: ("SW_DRAG_DECREASE", "Gleichmäßig weniger Reibung", "Kann auf 'Last fehlt' hinweisen"),
     5: ("SW_TEMP_AMBIENT_HIGH", "Umgebung zu warm", "Warnschwelle / Schutz / Belüftung prüfen"),
     6: ("SW_TEMP_MOTOR_HIGH", "Motor zu warm", "Warnschwelle / Pausen / Last reduzieren"),
+    7: (
+        "SW_DRV_ILIMIT",
+        "DRV8701E: interne Strombegrenzung (SNSOUT LOW während Ansteuerung)",
+        "Kein Hard-Stop — nur Warnung. Last prüfen, I-Limit am DRV, Spitzenstrom beim Anfahren.",
+    ),
     WARN_ID_INC_SHOCK: (
         "SW_INC_SHOCK",
         "Inklinometer: Ruck-Fehler (GETINCSHKER)",
@@ -49,6 +54,15 @@ def warning_info(wid: int) -> tuple[str, str, str]:
             m = str(t("warn.inc_shock_meaning", fallback=str(meaning)))
             tip = str(t("warn.inc_shock_tip", fallback=str(todo)))
             return "SW_INC_SHOCK", m, tip
+        except Exception:
+            pass
+    if w == 7:
+        try:
+            from .i18n import t
+
+            m = str(t("warn.drv_ilimit_meaning", fallback=str(meaning)))
+            tip = str(t("warn.drv_ilimit_tip", fallback=str(todo)))
+            return "SW_DRV_ILIMIT", m, tip
         except Exception:
             pass
     return str(name), str(meaning), str(todo)
@@ -149,6 +163,14 @@ ERROR_DETAILS_LEGACY: dict[int, tuple[str, str, str, str]] = {
         "Positionsfahrt Timeout",
         "Ziel nicht innerhalb posTimeoutMs erreicht (z.B. zu wenig PWM, Rampen zu weich, Mechanik blockiert).",
         "SETPOSTIMEOUT erhöhen",
+    ),
+    19: (
+        "ERR_DRV_NFAULT",
+        "DRV8701E Hardwarefehler (nFAULT LOW, ~20 ms entprellt). Nur DRV-Platine, nicht BTN8982.",
+        "Treiber-Überstrom/-temperatur, Kurzschluss, Versorgung oder Chip-Fault prüfen. "
+        "Nicht verwechseln mit Warnung 7 (DRV_ILIMIT/SNSOUT) — die stoppt nicht.",
+        "SETREF:0 (nur ERR löschen) oder SETREF:1 (inkl. Homing; Typ 5 Soft-Ref). "
+        "Ursache vorher beheben, sonst kommt der Fehler sofort wieder.",
     ),
 }
 

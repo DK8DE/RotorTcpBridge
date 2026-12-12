@@ -853,8 +853,8 @@ SPECS_DATA: list[dict] = [
         "decimals": 2,
         "step": 0.01,
         "default": 360.0,
-        "help_text": "Max-Winkel setzen. Typisch 360,00; Encoder Typ 1/2/3 bis 720° (Overlap, z. B. 420). Typ 4 (Inklinometer): typisch 90 oder 180.",
-        "help_text_en": "Set maximum angle. Typically 360.00; encoder types 1/2/3 up to 720° (overlap, e.g. 420). Type 4 (inclinometer): typically 90 or 180.",
+        "help_text": "Max-Winkel setzen. Typisch 360,00; Encoder Typ 1/2/3 bis 720° (Overlap, z. B. 420). Typ 4/5 (Inklinometer): typisch 90 oder 180.",
+        "help_text_en": "Set maximum angle. Typically 360.00; encoder types 1/2/3 up to 720° (overlap, e.g. 420). Types 4/5 (inclinometer): typically 90 or 180.",
     },
     {
         "name": "GETMAXDG",
@@ -1667,19 +1667,21 @@ SPECS_DATA: list[dict] = [
         "name": "SETENCTYPE",
         "kind": "int",
         "min_value": 1.0,
-        "max_value": 4.0,
+        "max_value": 5.0,
         "decimals": 0,
         "step": 1.0,
         "default": 1.0,
         "help_text": (
             "Encoder-/Winkelsensor-Variante setzen. 1 = Axis/Motor, 2 = Ring Encoder, "
-            "3 = Absolutwert Encoder R&S, 4 = Inklinometer (meist Elevation, 90° oder 180° "
-            "über SETROTORTYPE/SETMAXDG). Nach Wechsel Counts/Homing prüfen."
+            "3 = Absolutwert Encoder R&S, 4 = Inklinometer IIS2 (meist Elevation, 90°/180°), "
+            "5 = Inklinometer HH12 absolut (bis 360°, Bewegung 90°/180° über SETROTORTYPE/SETMAXDG). "
+            "Nach Wechsel Counts/Homing prüfen."
         ),
         "help_text_en": (
             "Set encoder/angle sensor variant. 1 = Axis/Motor, 2 = Ring Encoder, "
-            "3 = Absolute Encoder R&S, 4 = inclinometer (mostly elevation, 90° or 180° "
-            "via SETROTORTYPE/SETMAXDG). Check counts/homing after change."
+            "3 = Absolute Encoder R&S, 4 = inclinometer IIS2 (mostly elevation, 90°/180°), "
+            "5 = inclinometer HH12 absolute (up to 360°, travel 90°/180° via SETROTORTYPE/SETMAXDG). "
+            "Check counts/homing after change."
         ),
     },
     {
@@ -1688,11 +1690,13 @@ SPECS_DATA: list[dict] = [
         "params_literal": "0",
         "help_text": (
             "Encoder-/Winkelsensor-Variante lesen. 1 = Axis/Motor, 2 = Ring Encoder, "
-            "3 = Absolutwert Encoder R&S, 4 = Inklinometer (meist Elevation, 90°/180°)."
+            "3 = Absolutwert Encoder R&S, 4 = Inklinometer IIS2 (meist Elevation, 90°/180°), "
+            "5 = Inklinometer HH12 absolut (90°/180°)."
         ),
         "help_text_en": (
             "Read encoder/angle sensor variant. 1 = Axis/Motor, 2 = Ring Encoder, "
-            "3 = Absolute Encoder R&S, 4 = inclinometer (mostly elevation, 90°/180°)."
+            "3 = Absolute Encoder R&S, 4 = inclinometer IIS2 (mostly elevation, 90°/180°), "
+            "5 = inclinometer HH12 absolute (90°/180°)."
         ),
     },
     {
@@ -1705,11 +1709,11 @@ SPECS_DATA: list[dict] = [
         "default": 1.0,
         "help_text": (
             "Encoder/Sensor in der aktuellen Position auf 0 setzen "
-            "(Absolut-Encoder Typ 3 / Inklinometer Typ 4). Parameter 1 = ausführen."
+            "(Absolut-Encoder Typ 3 / HH12 Typ 5 Soft-Zero). Parameter 1 = ausführen."
         ),
         "help_text_en": (
             "Set encoder/sensor zero at current position "
-            "(absolute encoder type 3 / inclinometer type 4). Parameter 1 = execute."
+            "(absolute encoder type 3 / HH12 type 5 soft-zero). Parameter 1 = execute."
         ),
     },
     {
@@ -2142,7 +2146,7 @@ SPECS_DATA: list[dict] = [
             "1 = pressed."
         ),
     },
-    # --- Inklinometer (nur SETENCTYPE:4; Proxy Rotor → Sensor) ---
+    # --- Inklinometer (SETENCTYPE:4 alle; Typ 5: DG/INVROT/MOUNT/LIM180/CAL) ---
     {
         "name": "GETINCVER",
         "kind": "none",
@@ -2175,11 +2179,11 @@ SPECS_DATA: list[dict] = [
         "params_literal": "0",
         "help_text": (
             "Inklinometer: gefilterter Elevationswinkel direkt vom Sensor (°). "
-            "Normalbetrieb weiter über GETPOSDG. Nur bei Encoder-Typ 4."
+            "Normalbetrieb weiter über GETPOSDG. Nur bei Encoder-Typ 4/5."
         ),
         "help_text_en": (
             "Inclinometer: filtered elevation angle directly from the sensor (°). "
-            "Normal operation still uses GETPOSDG. Only with encoder type 4."
+            "Normal operation still uses GETPOSDG. Only with encoder type 4/5."
         ),
     },
     {
@@ -2260,19 +2264,19 @@ SPECS_DATA: list[dict] = [
         "default": 0.0,
         "help_text": (
             "Inklinometer: Drehrichtung umkehren (0 = Uhrzeigersinn, 1 = gegen). "
-            "Nur bei Encoder-Typ 4."
+            "Nur bei Encoder-Typ 4/5."
         ),
         "help_text_en": (
             "Inclinometer: reverse rotation sense (0 = clockwise, 1 = counter-clockwise). "
-            "Only with encoder type 4."
+            "Only with encoder type 4/5."
         ),
     },
     {
         "name": "GETINCINVROT",
         "kind": "none",
         "params_literal": "0",
-        "help_text": "Inklinometer: Drehrichtungs-Inversion lesen (0/1). Nur bei Encoder-Typ 4.",
-        "help_text_en": "Inclinometer: read rotation inversion (0/1). Only with encoder type 4.",
+        "help_text": "Inklinometer: Drehrichtungs-Inversion lesen (0/1). Nur bei Encoder-Typ 4/5.",
+        "help_text_en": "Inclinometer: read rotation inversion (0/1). Only with encoder type 4/5.",
     },
     {
         "name": "SETINCMOUNT",
@@ -2284,19 +2288,19 @@ SPECS_DATA: list[dict] = [
         "default": 0.0,
         "help_text": (
             "Inklinometer: Montage-Drehung der 0°-Seite (0/90/180/270°). "
-            "Nur bei Encoder-Typ 4."
+            "Nur bei Encoder-Typ 4/5."
         ),
         "help_text_en": (
             "Inclinometer: mount rotation of the 0° side (0/90/180/270°). "
-            "Only with encoder type 4."
+            "Only with encoder type 4/5."
         ),
     },
     {
         "name": "GETINCMOUNT",
         "kind": "none",
         "params_literal": "0",
-        "help_text": "Inklinometer: Montage-Drehung lesen (0/90/180/270°). Nur bei Encoder-Typ 4.",
-        "help_text_en": "Inclinometer: read mount rotation (0/90/180/270°). Only with encoder type 4.",
+        "help_text": "Inklinometer: Montage-Drehung lesen (0/90/180/270°). Nur bei Encoder-Typ 4/5.",
+        "help_text_en": "Inclinometer: read mount rotation (0/90/180/270°). Only with encoder type 4/5.",
     },
     {
         "name": "SETINCLIM180",
@@ -2307,18 +2311,18 @@ SPECS_DATA: list[dict] = [
         "step": 1.0,
         "default": 0.0,
         "help_text": (
-            "Inklinometer: Soft-Limit Ausgabe 0…180° (0 = aus, 1 = ein). Nur bei Encoder-Typ 4."
+            "Inklinometer: Soft-Limit Ausgabe 0…180° (0 = aus, 1 = ein). Nur bei Encoder-Typ 4/5."
         ),
         "help_text_en": (
-            "Inclinometer: soft-limit output 0…180° (0 = off, 1 = on). Only with encoder type 4."
+            "Inclinometer: soft-limit output 0…180° (0 = off, 1 = on). Only with encoder type 4/5."
         ),
     },
     {
         "name": "GETINCLIM180",
         "kind": "none",
         "params_literal": "0",
-        "help_text": "Inklinometer: Soft-Limit 0…180° lesen (0/1). Nur bei Encoder-Typ 4.",
-        "help_text_en": "Inclinometer: read soft limit 0…180° (0/1). Only with encoder type 4.",
+        "help_text": "Inklinometer: Soft-Limit 0…180° lesen (0/1). Nur bei Encoder-Typ 4/5.",
+        "help_text_en": "Inclinometer: read soft limit 0…180° (0/1). Only with encoder type 4/5.",
     },
     {
         "name": "SETINCCAL",
@@ -2330,19 +2334,19 @@ SPECS_DATA: list[dict] = [
         "default": 0.0,
         "help_text": (
             "Inklinometer: Kalibrier-Offset in Grad (−180…+180). "
-            "Persistiert im Inklinometer-NVS. Nur bei Encoder-Typ 4."
+            "Persistiert im Sensor-NVS/FRAM. Nur bei Encoder-Typ 4/5."
         ),
         "help_text_en": (
             "Inclinometer: calibration offset in degrees (−180…+180). "
-            "Stored in inclinometer NVS. Only with encoder type 4."
+            "Stored in sensor NVS/FRAM. Only with encoder type 4/5."
         ),
     },
     {
         "name": "GETINCCAL",
         "kind": "none",
         "params_literal": "0",
-        "help_text": "Inklinometer: Kalibrier-Offset lesen (°). Nur bei Encoder-Typ 4.",
-        "help_text_en": "Inclinometer: read calibration offset (°). Only with encoder type 4.",
+        "help_text": "Inklinometer: Kalibrier-Offset lesen (°). Nur bei Encoder-Typ 4/5.",
+        "help_text_en": "Inclinometer: read calibration offset (°). Only with encoder type 4/5.",
     },
     {
         "name": "SETINCFS1G",

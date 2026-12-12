@@ -870,7 +870,7 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
         return True
 
     def abs_encoder_no_homing(self) -> bool:
-        """Absolut-Sensor ohne Homing auf AZ: Typ 3 (R&S) oder Typ 4 (Inklinometer).
+        """Absolut-Sensor ohne Homing auf AZ: Typ 3 (R&S), 4 (Inklinometer), 5 (HH12).
 
         Für achsenspezifische Entscheidungen (EL-Inklinometer bei Wind/Typ 1–3 auf AZ)
         ``abs_encoder_no_homing_for_axis`` verwenden.
@@ -881,27 +881,30 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
         if et is None:
             return False
         try:
-            return int(et) in (3, 4)
+            return int(et) in (3, 4, 5)
         except (TypeError, ValueError):
             return False
 
     def abs_encoder_no_homing_for_axis(self, axis: str) -> bool:
-        """Absolut-Sensor ohne Homing für die genannte Achse (Typ 3/4 bzw. Inklinometer)."""
+        """Absolut-Sensor ohne Homing für die genannte Achse (Typ 3/4/5 bzw. Inklinometer)."""
         axis_u = str(axis or "").strip().upper()
         if axis_u == "EL":
             try:
                 if bool(getattr(self, "encoder_type_el_known", False)):
-                    return int(getattr(self, "encoder_type_el", -1)) in (3, 4)
+                    return int(getattr(self, "encoder_type_el", -1)) in (3, 4, 5)
             except (TypeError, ValueError):
                 pass
-            # Dual-IP: Inklinometer typisch auf EL — GETINC* schon erfolgreich.
+            # Dual-IP: IIS2-Inklinometer typisch auf EL — GETINC* schon erfolgreich.
             if bool(getattr(self, "_inclinometer_present", False)):
                 return True
             return False
         return self.abs_encoder_no_homing()
 
     def inclinometer_connected(self) -> bool:
-        """True bei Typ 4 (AZ oder EL) oder wenn GETINC* bereits erfolgreich geantwortet hat."""
+        """True bei Typ 4 (AZ oder EL) oder wenn GETINC* bereits erfolgreich geantwortet hat.
+
+        Typ 5 (HH12) ist kein separater Sensor — kein SoftAP/SHKER-Polling.
+        """
         if bool(getattr(self, "_inclinometer_present", False)):
             return True
         try:
@@ -927,6 +930,7 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
 
         Dual-IP: AZ oft Wind/Typ 1–3, Inklinometer typisch auf EL — EL immer
         pollen bis NAK. AZ nur ohne EL oder wenn AZ selbst Typ 4 ist.
+        Typ 5 (HH12) hat keine Shock-Befehle.
         """
         out: list[tuple[int, object, str]] = []
         if self.enable_el and not bool(getattr(self, "_inc_shker_absent_el", False)):
@@ -1257,7 +1261,7 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
         return False
 
     def _apply_abs_encoder_referenced(self, axis: str | None = None) -> None:
-        """Absolut-Encoder (Typ 3/4): als referenziert behandeln, kein GETREF-Polling."""
+        """Absolut-Encoder (Typ 3/4/5): als referenziert behandeln, kein GETREF-Polling."""
         axes: list[str]
         if axis is None:
             axes = []
@@ -2929,7 +2933,7 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
             return
 
         if not self.az.referenced:
-            # Absolut-Encoder (Typ 3/4): Homing entfällt — referenced darf SETPOSDG nicht blockieren
+            # Absolut-Encoder (Typ 3/4/5): Homing entfällt — referenced darf SETPOSDG nicht blockieren
             # (z. B. nach Offline-Reset ohne erneutes GETREF-Polling).
             if self.abs_encoder_no_homing_for_axis("AZ"):
                 self.az.referenced = True
@@ -3315,7 +3319,7 @@ class RotorController(RotorControllerPollingMixin, RotorControllerAsyncMixin):
     def acknowledge_fault(self, axis: str) -> None:
         """Fehler an einer Achse quittieren (Fehler-Popup).
 
-        Absolut-Encoder (Typ 3/4) der *betroffenen Achse*: ``SETREF:0`` (nur Quittierung).
+        Absolut-Encoder (Typ 3/4/5) der *betroffenen Achse*: ``SETREF:0`` (nur Quittierung).
         Encoder Typ 1/2: ``SETREF:1`` (Homing/Quittierung per Homing-Start).
         Ziel ist immer die Slave-Adresse der betroffenen Achse.
         """

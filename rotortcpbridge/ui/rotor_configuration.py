@@ -128,7 +128,7 @@ def _BLOCK2():
 _PARAM_SPEC = {
     "SETID": (1, 254, "ID", False, False),
     "SETROTORTYPE": (1, 3, "", False, False),
-    "SETENCTYPE": (1, 4, "", False, False),
+    "SETENCTYPE": (1, 5, "", False, False),
     "SETENCCRI": (None, None, "Cnt.", False, False),
     "SETENCCAX": (None, None, "Cnt.", False, False),
     "SETWINDENABLE": (0, 1, "", False, False),
@@ -199,6 +199,7 @@ _PARAM_COMBO_OPTIONS: dict[str, tuple[tuple[int, str], ...]] = {
         (2, "cmd.opt_enc_type_2"),
         (3, "cmd.opt_enc_type_3"),
         (4, "cmd.opt_enc_type_4"),
+        (5, "cmd.opt_enc_type_5"),
     ),
     "SETENDSTC": (
         (0, "cmd.opt_endstc_0"),
@@ -1827,7 +1828,7 @@ class CommandButtonsWindow(QDialog):
                 self._update_inclinometer_btn()
 
     def _encoder_type_from_ui(self) -> Optional[int]:
-        """Aktuell angezeigter Encoder-Typ aus dem Combo (1…4), sonst None."""
+        """Aktuell angezeigter Encoder-Typ aus dem Combo (1…5), sonst None."""
         ed, _ = self._param_rows.get("GETENCTYPE", (None, None))
         if not isinstance(ed, QComboBox):
             return None
@@ -1835,24 +1836,28 @@ class CommandButtonsWindow(QDialog):
             v = int(ed.currentData())
         except (TypeError, ValueError):
             return None
-        return v if v in (1, 2, 3, 4) else None
+        return v if v in (1, 2, 3, 4, 5) else None
 
     def _update_inclinometer_btn(self) -> None:
-        """Button „Inclinometer Config“ nur bei Encoder-Typ 4 anzeigen."""
+        """Button „Inclinometer Config“ bei Encoder-Typ 4/5 anzeigen."""
+        from ..rotor_setup_steps import is_inclinometer_type
+
         btn = getattr(self, "btn_inclinometer_config", None)
         if btn is None:
             return
-        btn.setVisible(self._encoder_type_from_ui() == 4)
+        btn.setVisible(is_inclinometer_type(self._encoder_type_from_ui()))
 
     def _on_inclinometer_config_clicked(self) -> None:
         from .inclinometer_config_window import InclinometerConfigWindow
 
+        et = self._encoder_type_from_ui() or 4
         win = getattr(self, "_inclinometer_win", None)
-        if win is None:
+        if win is None or int(getattr(win, "encoder_type", 0) or 0) != int(et):
             win = InclinometerConfigWindow(
                 self,
                 ctrl=self.ctrl,
                 get_dst=self._current_dst,
+                encoder_type=int(et),
             )
             self._inclinometer_win = win
         else:
@@ -2063,10 +2068,10 @@ class CommandButtonsWindow(QDialog):
             return
         live_et = self._resolve_encoder_type_for_xfer()
         bak_et = encoder_type_from_backup_entries(entries or [])
-        # Typ 3/4 live oder im Backup → Wind-/Anemo-SETs nicht wiederherstellen
+        # Typ 3/4/5 live oder im Backup → Wind-/Anemo-SETs nicht wiederherstellen
         enc_type = (
             3
-            if (live_et in (3, 4) or bak_et in (3, 4))
+            if (live_et in (3, 4, 5) or bak_et in (3, 4, 5))
             else (live_et if live_et is not None else bak_et)
         )
         filtered = filter_restore_entries_for_encoder(

@@ -116,13 +116,13 @@ def is_type3_unsupported_set_cmd(set_cmd: str) -> bool:
 
 
 def parse_encoder_type_value(params: Any) -> Optional[int]:
-    """Parst GETENCTYPE/SETENCTYPE-Parameter zu 1…4."""
+    """Parst GETENCTYPE/SETENCTYPE-Parameter zu 1…5."""
     try:
         raw = str(params or "").strip().split(";")[0].replace(",", ".")
         v = int(float(raw))
     except Exception:
         return None
-    return v if v in (1, 2, 3, 4) else None
+    return v if v in (1, 2, 3, 4, 5) else None
 
 
 def encoder_type_from_ctrl(ctrl: Any) -> Optional[int]:
@@ -154,20 +154,26 @@ def encoder_type_from_backup_entries(entries: list[dict]) -> Optional[int]:
 
 
 def is_inclinometer_set_cmd(set_cmd: str) -> bool:
-    """True für SETINC*-Befehle (nur Encoder-Typ 4 / Inklinometer-NVS)."""
+    """True für SETINC*-Befehle (Inklinometer Typ 4/5)."""
     return str(set_cmd or "").strip().upper().startswith("SETINC")
 
 
 def should_skip_set_for_encoder(set_cmd: str, encoder_type: Optional[int]) -> bool:
-    """Wind-/Anemo bei Typ 3/4 überspringen; SETINC* nur bei Typ 4 behalten."""
+    """Wind-/Anemo bei Typ 3/4/5 überspringen; SETINC* nur bei Typ 4 (alle) bzw. Typ 5 (Teilmenge)."""
+    from .rotor_setup_steps import inc_cmd_allowed, is_abs_encoder
+
     try:
         et = int(encoder_type) if encoder_type is not None else None
     except Exception:
         et = None
     name = str(set_cmd or "").strip().upper()
-    if et in (3, 4) and is_type3_unsupported_set_cmd(name):
+    if is_abs_encoder(et) and is_type3_unsupported_set_cmd(name):
         return True
-    if is_inclinometer_set_cmd(name) and et != 4:
+    if is_inclinometer_set_cmd(name):
+        if et == 4:
+            return False
+        if et == 5:
+            return not inc_cmd_allowed(5, name)
         return True
     return False
 
@@ -260,7 +266,7 @@ def build_backup_work(
     """Arbeitsschritte: ``(dst, set_cmd, get_cmd)`` für Rotor + Controller.
 
     - Ohne Hardware-Controller: keine ``SETCON*`` / ``SETLSL`` (kein Zielgerät).
-    - Bei ``encoder_type`` 3 oder 4: keine Wind-/Anemo-Befehle.
+    - Bei ``encoder_type`` 3, 4 oder 5: keine Wind-/Anemo-Befehle.
     """
     work: list[tuple[int, str, str]] = []
     rotor_pairs = rotor_backupable_pairs()

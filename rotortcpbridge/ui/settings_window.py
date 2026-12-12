@@ -299,7 +299,7 @@ class SettingsWindow(QDialog):
         self.chk_enable_az = QCheckBox(t("settings.chk_enable_az"))
         self.chk_enable_el = QCheckBox(t("settings.chk_enable_el"))
         self.chk_enable_az.setChecked(bool(cfg["rotor_bus"].get("enable_az", True)))
-        self.chk_enable_el.setChecked(bool(cfg["rotor_bus"].get("enable_el", True)))
+        self.chk_enable_el.setChecked(bool(cfg["rotor_bus"].get("enable_el", False)))
         if not self.chk_enable_az.isChecked() and not self.chk_enable_el.isChecked():
             self.chk_enable_az.setChecked(True)
         self.chk_enable_az.setToolTip(tt("settings.chk_enable_az_tooltip"))
@@ -1569,6 +1569,10 @@ class SettingsWindow(QDialog):
         self.chk_enable_az.stateChanged.connect(lambda _s: self._sync_network_dual_axis_apply())
         self.chk_enable_el.stateChanged.connect(lambda _s: self._sync_network_dual_axis_apply())
         self.chk_enable_el.stateChanged.connect(lambda _s: self._sync_link_el_fields())
+        # Haken sofort auf Controller + Haupt-GUI (nicht erst nach Speichern),
+        # sonst bleibt AZ als „offline“ sichtbar obwohl Polling abgewählt ist.
+        self.chk_enable_az.stateChanged.connect(lambda _s: self._apply_axis_enable_live())
+        self.chk_enable_el.stateChanged.connect(lambda _s: self._apply_axis_enable_live())
         self._sync_network_dual_axis_apply()
         self._sync_link_el_fields()
         gb_network = QGroupBox(t("settings.tab_network"))
@@ -4348,7 +4352,7 @@ class SettingsWindow(QDialog):
             tab = getattr(self, "_weather_tab", None)
             if tab is None:
                 return
-            # Wind nur Encoder-Typ 1/2; bei unbekanntem Typ: Typ 3/4 ausschließen
+            # Wind nur Encoder-Typ 1/2; bei unbekanntem Typ: Absolut 3/4/5 ausschließen
             available = True
             try:
                 from ..rotor_setup_steps import wind_alerts_allowed
@@ -5206,7 +5210,11 @@ class SettingsWindow(QDialog):
             return
 
     def _refresh_com_ports(self, select: str = "", *, force: bool = False):
-        """Befuellt die COM-Port-Auswahl der Busverbindung."""
+        """Befuellt die COM-Port-Auswahl der Busverbindung (AZ und EL)."""
+        panel = getattr(self, "_rotor_link_panel", None)
+        if panel is not None and hasattr(panel, "refresh_com_ports"):
+            panel.refresh_com_ports(select=select, force=force)
+            return
         self._refresh_com_ports_into(self.cb_hw_com, select=select, force=force)
 
     def _refresh_com_ports_into(
@@ -5265,6 +5273,36 @@ class SettingsWindow(QDialog):
             bool(self.chk_enable_az.isChecked()),
             bool(self.chk_enable_el.isChecked()),
         )
+
+    def _apply_axis_enable_live(self) -> None:
+        """AZ/EL-Haken live anwenden: Polling-Flags + Sichtbarkeit Hauptfenster."""
+        az_on = bool(self.chk_enable_az.isChecked())
+        el_on = bool(self.chk_enable_el.isChecked())
+        if not az_on and not el_on:
+            return
+        try:
+            self._apply_ids_live()
+        except Exception:
+            pass
+        rb = self.cfg.setdefault("rotor_bus", {})
+        if isinstance(rb, dict):
+            rb["enable_az"] = az_on
+            rb["enable_el"] = el_on
+        # Settings hat parent=None — MainWindow über Top-Level finden.
+        # Kein volles after_apply (würde Server neu starten).
+        try:
+            for w in QApplication.topLevelWidgets():
+                if hasattr(w, "_update_axis_visibility") and hasattr(w, "gb_az"):
+                    w._update_axis_visibility()
+                    stw = getattr(w, "_statistics_win", None)
+                    if stw is not None and hasattr(stw, "_update_el_visibility"):
+                        stw._update_el_visibility()
+                    cw = getattr(w, "_compass_win", None)
+                    if cw is not None and hasattr(cw, "refresh_visibility"):
+                        cw.refresh_visibility()
+                    break
+        except Exception:
+            pass
 
     def sync_protocol_enabled_from_cfg(self) -> None:
         """Enabled-Haken der Emulationsdienste aus ``cfg`` übernehmen (z. B. nach Menü Protokolle)."""
@@ -5889,7 +5927,7 @@ class SettingsWindow(QDialog):
         return sanitize_antenna_name(s)
 
     def _rotor_has_abs_encoder_type3(self) -> bool:
-        """Absolut-Encoder am Rotor (GETENCTYPE=3): kein Anemometer an der Achse."""
+        """Absolut-Encoder am Rotor (GETENCTYPE=3/4/5): kein Anemometer an der Achse."""
         try:
             fn = getattr(self.ctrl, "abs_encoder_no_homing", None)
             if callable(fn):
@@ -5899,7 +5937,7 @@ class SettingsWindow(QDialog):
         return False
 
     def _controller_wind_anemo_ui_value(self) -> int:
-        """Windmesser-Checkbox → 0/1; bei Encoder Typ 3 immer aus."""
+        """Windmesser-Checkbox → 0/1; bei Absolut-Encoder (3/4/5) immer aus."""
         if self._rotor_has_abs_encoder_type3():
             return 0
         return 1 if self.chk_cont_wind_anemo.isChecked() else 0
@@ -5945,11 +5983,19 @@ class SettingsWindow(QDialog):
             chk_mod.setEnabled(shortest_on)
 
     def _update_enc_zero_button_ui(self) -> None:
-        """Absolut-Encoder (Typ 3): Nullpunkt-Button hinter der AZ-Achse."""
+        """Absolut-Encoder mit Soft-Zero (Typ 3/5): Nullpunkt-Button hinter der AZ-Achse."""
+        from ..rotor_setup_steps import setenczero_allowed
+
         btn = getattr(self, "btn_set_enc_zero_az", None)
         if btn is None:
             return
-        show = self._rotor_has_abs_encoder_type3() and bool(self.chk_enable_az.isChecked())
+        et = None
+        try:
+            if bool(getattr(self.ctrl, "encoder_type_known", False)):
+                et = int(getattr(self.ctrl, "encoder_type", -1))
+        except (TypeError, ValueError):
+            et = None
+        show = setenczero_allowed(et) and bool(self.chk_enable_az.isChecked())
         try:
             hw_on = bool(self.hw and self.hw.is_connected())
         except Exception:
@@ -5967,7 +6013,7 @@ class SettingsWindow(QDialog):
             pass
 
     def _update_wind_anemo_row_visibility(self) -> None:
-        """Windmesser am Controller: bei Rotor-Encoder Typ 3 ausblenden."""
+        """Windmesser am Controller: bei Absolut-Encoder (Typ 3/4/5) ausblenden."""
         if not hasattr(self, "chk_cont_wind_anemo"):
             return
         hide = self._rotor_has_abs_encoder_type3()

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from .app_config import load_config, save_config
 from .axis_link import (
-    dual_axis_tcp_active,
+    dual_axis_link_active,
     ensure_setup_axis_endpoints,
     link_cfg_for_axis,
     sync_hardware_link_from_az,
@@ -129,11 +129,15 @@ def main():
     rig_bridge_manager = RigBridgeManager(cfg.get("rig_bridge", {}), log.write)
 
     ensure_setup_axis_endpoints(cfg)
-    hw = HardwareClient(cfg["hardware_link"], log)
+    _dual = dual_axis_link_active(cfg)
+    hw = HardwareClient(
+        link_cfg_for_axis(cfg, "az") if _dual else cfg["hardware_link"],
+        log,
+    )
     hw.start()
 
     el_hw: HardwareClient | None = None
-    if dual_axis_tcp_active(cfg):
+    if _dual:
         el_hw = HardwareClient(link_cfg_for_axis(cfg, "el"), log)
         el_hw.start()
 
@@ -148,7 +152,7 @@ def main():
         rb["slave_el"],
         log,
         enable_az=bool(rb.get("enable_az", True)),
-        enable_el=bool(rb.get("enable_el", True)),
+        enable_el=bool(rb.get("enable_el", False)),
         setposcc_ignore_src_master_ids=rb.get(
             "setposcc_ignore_src_master_ids", []
         ),
@@ -299,14 +303,14 @@ def main():
     )
 
     def _sync_el_hw(new_cfg: dict) -> None:
-        """Zweiten TCP-Client für EL anlegen/aktualisieren/stoppen."""
+        """Zweiten HardwareClient für EL anlegen/aktualisieren/stoppen (Dual-IP/COM/Mixed)."""
         nonlocal el_hw
         ensure_setup_axis_endpoints(new_cfg)
         # Falls main_window schon einen el_hw gesetzt hat: denselben weiterverwenden
         live = getattr(ctrl, "el_hw", None)
         if live is not None and el_hw is None:
             el_hw = live
-        want_dual = dual_axis_tcp_active(new_cfg)
+        want_dual = dual_axis_link_active(new_cfg)
         if want_dual:
             el_cfg = link_cfg_for_axis(new_cfg, "el")
             if el_hw is None:
@@ -334,7 +338,10 @@ def main():
         sync_hardware_link_from_az(new_cfg)
         save_config(new_cfg)
         ctrl.update_polling(new_cfg.get("polling_ms", {}))
-        hw.update_cfg(link_cfg_for_axis(new_cfg, "az") if dual_axis_tcp_active(new_cfg) else new_cfg["hardware_link"])
+        _dual_save = dual_axis_link_active(new_cfg)
+        hw.update_cfg(
+            link_cfg_for_axis(new_cfg, "az") if _dual_save else new_cfg["hardware_link"]
+        )
         try:
             _sync_el_hw(new_cfg)
         except Exception as exc:

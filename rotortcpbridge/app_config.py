@@ -597,7 +597,7 @@ def migrate_and_merge_config(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, 
     if "rotor_bus" in cfg and isinstance(cfg["rotor_bus"], dict):
         rb = cfg["rotor_bus"]
         rb.setdefault("enable_az", True)
-        rb.setdefault("enable_el", True)
+        rb.setdefault("enable_el", False)
         rb.setdefault("el_rotor_type", 2)
         dedupe_disabled_axis_id(rb)
 

@@ -1468,6 +1468,7 @@ class Dk8deAtSession:
         wait_s = _at_command_timeout(cmd_name, self.timeout)
         done_fn = lambda buf: _at_command_done(buf, self.uid)
         save_cmd = _at_cmd_is_save(cmd_name)
+        sta_handoff = _at_cmd_is_wifi_sta_handoff(cmd_name)
 
         last_rx = ""
         for attempt in range(2):
@@ -1489,7 +1490,8 @@ class Dk8deAtSession:
                 return self._rx
             # LAN-FW (alt): SAVE → platform_apply_config() → UDP weg, @OK kommt nie.
             # NVS ist trotzdem geschrieben; REBOOT folgt im Write-Pfad.
-            if save_cmd and (
+            # SoftAP→STA: WIFIMODE=STA beendet den AP — Antwort kommt oft nicht mehr.
+            if (save_cmd or sta_handoff) and (
                 not str(self._rx or "").strip() or _at_buf_is_ready_noise(self._rx, self.uid)
             ):
                 return f"@{self.uid}:OK\r\n"
@@ -1832,6 +1834,23 @@ def build_wan_cmds_dk8de(
     return cmds
 
 
+def _at_cmd_is_wifi_sta_handoff(cmd_name: str) -> bool:
+    """True fuer WIFIMODE=STA — SoftAP bricht ab, @OK kommt oft nicht mehr an."""
+    b = str(cmd_name or "").strip().upper()
+    return b == "WIFIMODE=STA" or b.startswith("WIFIMODE=STA")
+
+
+def _is_expected_sta_handoff_error(exc: BaseException) -> bool:
+    """Verbindungsabbruch nach SoftAP→STA / Reboot ist erwartet, kein echter Fehler."""
+    msg = str(exc or "")
+    u = msg.upper()
+    if "WIFIMODE=STA" in u:
+        return True
+    if "KEINE AT-ANTWORT" in u and ("WIFIMODE" in u or "REBOOT" in u):
+        return True
+    return False
+
+
 def write_wan_dk8de(
     host: str,
     uid: str,
@@ -1853,8 +1872,17 @@ def write_wan_dk8de(
     """Schreibt WLAN/IP per AT (SSID/PASS/Band, DHCP/IP/MASK/GW/DNS, SAVE, optional STA+REBOOT).
 
     ``bind_ip`` / Broadcast: noetig, wenn Modul-IP nicht im PC-/24 liegt (Factory).
+
+    Nach ``WIFIMODE=STA`` bricht der SoftAP ab — fehlende AT-Antwort gilt dann als
+    erfolgreicher Netzwechsel (``sta_handoff=True``), nicht als Fehler.
     """
-    results: Dict[str, Any] = {"commands": [], "ok": True, "error": ""}
+    results: Dict[str, Any] = {
+        "commands": [],
+        "ok": True,
+        "error": "",
+        "sta_handoff": False,
+    }
+    mode = str(wifi_mode or "").strip().upper()
     cmds = build_wan_cmds_dk8de(
         ip=ip,
         mask=mask,
@@ -1877,19 +1905,44 @@ def write_wan_dk8de(
             bind_ip=str(bind_ip or "").strip(),
         ) as ses:
             for cmd in cmds:
-                if cmd == "REBOOT":
+                cmd_u = str(cmd or "").strip().upper()
+                if cmd_u == "REBOOT" or _at_cmd_is_wifi_sta_handoff(cmd):
                     try:
-                        resp = ses.command("REBOOT")
+                        resp = ses.command(cmd)
                         results["commands"].append({"cmd": cmd, "resp": resp})
-                    except Exception:
-                        results["commands"].append({"cmd": cmd, "resp": "(reboot)"})
-                    ses._skip_exit = True
+                    except Exception as exc:
+                        # SoftAP weg / Modul rebootet: erwartbar nach STA oder REBOOT
+                        if _is_expected_sta_handoff_error(exc) or cmd_u == "REBOOT":
+                            results["commands"].append(
+                                {"cmd": cmd, "resp": "(sta_handoff)" if "STA" in cmd_u else "(reboot)"}
+                            )
+                            if mode == "STA" or _at_cmd_is_wifi_sta_handoff(cmd):
+                                results["sta_handoff"] = True
+                            ses._skip_exit = True
+                            # Weitere Befehle (z. B. REBOOT) oft nicht mehr erreichbar
+                            if _at_cmd_is_wifi_sta_handoff(cmd):
+                                results["sta_handoff"] = True
+                                ses._skip_exit = True
+                                break
+                            continue
+                        raise
+                    if _at_cmd_is_wifi_sta_handoff(cmd):
+                        results["sta_handoff"] = True
+                        ses._skip_exit = True
+                    if cmd_u == "REBOOT":
+                        ses._skip_exit = True
                 else:
                     resp = ses.command(cmd)
                     results["commands"].append({"cmd": cmd, "resp": resp})
     except Exception as exc:
-        results["ok"] = False
-        results["error"] = str(exc)
+        if mode == "STA" and _is_expected_sta_handoff_error(exc):
+            results["ok"] = True
+            results["error"] = ""
+            results["sta_handoff"] = True
+            results["commands"].append({"cmd": "(session)", "resp": f"(sta_handoff: {exc})"})
+        else:
+            results["ok"] = False
+            results["error"] = str(exc)
     return results
 
 

@@ -1397,7 +1397,7 @@ class RotorControllerPollingMixin(_RotorPollingHost):
     def _poll_ref(
         self, dst: int, axis_state: AxisState, axis: str, *, priority: int = 2
     ):
-        # Absolut-Encoder (GETENCTYPE=3/4): kein periodisches GETREF in Ruhe/Homing.
+        # Absolut-Encoder (GETENCTYPE=3/4/5): kein periodisches GETREF in Ruhe/Homing.
         if self.abs_encoder_no_homing_for_axis(axis):
             return
         # WICHTIG: GETREF darf die restlichen Polls (Pos/Err/Warn/Telemetrie) nicht blockieren.

@@ -691,8 +691,8 @@ class MainWindow(QMainWindow):
         hw_az_row.addWidget(self._hw_led_az_wrap)
         hw_az_row.addWidget(self._lbl_hw_az_tag)
         hw_az_row.addWidget(self.lbl_hw, 1)
-        hw_az_row_w = QWidget()
-        hw_az_row_w.setLayout(hw_az_row)
+        self._hw_az_row_w = QWidget()
+        self._hw_az_row_w.setLayout(hw_az_row)
 
         hw_el_row = QHBoxLayout()
         hw_el_row.setContentsMargins(0, 0, 0, 0)
@@ -703,9 +703,9 @@ class MainWindow(QMainWindow):
         self._hw_el_row_w = QWidget()
         self._hw_el_row_w.setLayout(hw_el_row)
 
-        hw_col.addWidget(hw_az_row_w)
+        hw_col.addWidget(self._hw_az_row_w)
         hw_col.addWidget(self._hw_el_row_w)
-        # EL-Zeile / AZ-Tag nur bei Dual-IP sichtbar
+        # EL-Zeile / AZ-Tag nur bei Dual-IP bzw. nur-EL sichtbar
         self._hw_el_row_w.setVisible(False)
         self._lbl_hw_az_tag.setVisible(False)
         hw_row_w = QWidget()
@@ -2344,7 +2344,7 @@ class MainWindow(QMainWindow):
             self._log_exception("_switch_rotor_profile update_polling", e)
         try:
             from ..axis_link import (
-                dual_axis_tcp_active,
+                dual_axis_link_active,
                 ensure_setup_axis_endpoints,
                 link_cfg_for_axis,
                 sync_hardware_link_from_az,
@@ -2354,8 +2354,10 @@ class MainWindow(QMainWindow):
             ensure_setup_axis_endpoints(self.cfg)
             sync_hardware_link_from_az(self.cfg)
             az_cfg = link_cfg_for_axis(self.cfg, "az")
-            self.hw.update_cfg(az_cfg if dual_axis_tcp_active(self.cfg) else (self.cfg.get("hardware_link") or {}))
-            want_dual = dual_axis_tcp_active(self.cfg)
+            want_dual = dual_axis_link_active(self.cfg)
+            self.hw.update_cfg(
+                az_cfg if want_dual else (self.cfg.get("hardware_link") or {})
+            )
             el_hw = getattr(self.ctrl, "el_hw", None)
             if want_dual:
                 el_cfg = link_cfg_for_axis(self.cfg, "el")
@@ -4263,8 +4265,11 @@ class MainWindow(QMainWindow):
                 pass
 
     def _update_axis_visibility(self):
-        az_on = bool(getattr(self.ctrl, "enable_az", True))
-        el_on = bool(getattr(self.ctrl, "enable_el", True))
+        # Quelle: Controller-Flags (Settings/Live); Fallback Config.
+        # Ohne aktiven AZ-Haken darf die AZ-Box nicht als „offline“ stehen bleiben.
+        rb = self.cfg.get("rotor_bus") or {}
+        az_on = bool(getattr(self.ctrl, "enable_az", rb.get("enable_az", True)))
+        el_on = bool(getattr(self.ctrl, "enable_el", rb.get("enable_el", False)))
         self.gb_az.setVisible(az_on)
         self.gb_el.setVisible(el_on)
         if hasattr(self, "gb_antenna"):
@@ -5823,21 +5828,33 @@ class MainWindow(QMainWindow):
             dual_hw = bool(el_hw is not None)
             if dual_hw:
                 el_on = bool(el_hw.is_connected())
+            else:
+                # Ein Link: EL-Status = derselbe Transport wie AZ
+                el_on = bool(hw_on)
         except Exception:
             dual_hw = bool(el_hw is not None)
-            el_on = False
+            el_on = bool(hw_on) if not dual_hw else False
+        az_enabled = bool(getattr(self.ctrl, "enable_az", True))
+        el_enabled = bool(getattr(self.ctrl, "enable_el", False))
         try:
             now = float(_time.time())
-            self._apply_hw_led_grace(self.led_hw, hw_on, "_hw_off_since", now)
-            if dual_hw:
+            # LED nur für aktive Achsen; bei nur-EL die EL-LED nutzen.
+            if az_enabled:
+                self._apply_hw_led_grace(self.led_hw, hw_on, "_hw_off_since", now)
+            else:
+                self._hw_off_since = None
+                self.led_hw.set_state(False)
+            if el_enabled and (dual_hw or not az_enabled):
                 self._apply_hw_led_grace(self.led_hw_el, el_on, "_hw_el_off_since", now)
             else:
                 self._hw_el_off_since = None
                 self.led_hw_el.set_state(False)
         except Exception as e:
             self._log_exception("_tick led_hw / HW-Timeout-Anzeige", e)
-            self.led_hw.set_state(hw_on)
-            self.led_hw_el.set_state(el_on if dual_hw else False)
+            self.led_hw.set_state(hw_on if az_enabled else False)
+            self.led_hw_el.set_state(
+                el_on if (el_enabled and (dual_hw or not az_enabled)) else False
+            )
 
         ps = self.cfg.get("pst_server", {}) or {}
         _h = str(getattr(self.pst, "host", None) or ps.get("listen_host", "0.0.0.0") or "0.0.0.0").strip()
@@ -5908,39 +5925,64 @@ class MainWindow(QMainWindow):
         mode = str(hl.get("mode", "tcp") or "tcp").strip().lower()
         ip = str(hl.get("tcp_ip", "") or "")
         port = str(hl.get("tcp_port", "") or "")
-        dual_ips = False
+        dual_links = False
         az_detail = ""
         el_detail = ""
-        if mode in ("tcp", "udp"):
-            try:
-                from ..axis_link import axis_endpoint_from_cfg, dual_axis_tcp_active
 
-                az_h, az_p = axis_endpoint_from_cfg(self.cfg, "az")
-                az_detail = f"{az_h or ip}:{az_p or port}"
-                dual_ips = bool(dual_axis_tcp_active(self.cfg) and el_hw is not None)
-                if dual_ips:
-                    el_h, el_p = axis_endpoint_from_cfg(self.cfg, "el")
-                    el_detail = f"{el_h}:{el_p}"
-            except Exception:
-                az_detail = f"{ip}:{port}"
-                dual_ips = False
-            com_disp = ""
-        else:
-            com_disp = normalize_com_port(str(hl.get("com_port", "") or "")).upper()
-            az_detail = com_disp
-            dual_ips = False
+        def _axis_status_detail(axis: str) -> str:
+            from ..axis_link import (
+                axis_com_port_from_cfg,
+                axis_endpoint_from_cfg,
+                axis_link_mode_from_cfg,
+            )
 
-        # Dual-IP: AZ- und EL-Zeile untereinander; sonst nur eine Zeile
-        show_dual = bool(dual_ips)
+            amode = axis_link_mode_from_cfg(self.cfg, axis)
+            if amode == "com":
+                return normalize_com_port(
+                    axis_com_port_from_cfg(self.cfg, axis)
+                    or str(hl.get("com_port", "") or "")
+                ).upper()
+            ah, ap = axis_endpoint_from_cfg(self.cfg, axis)
+            if axis == "az":
+                return f"{ah or ip}:{ap or port}"
+            return f"{ah or ip}:{ap or port}"
+
         try:
-            self._lbl_hw_az_tag.setVisible(show_dual)
+            from ..axis_link import dual_axis_link_active
+
+            az_detail = _axis_status_detail("az")
+            el_detail = _axis_status_detail("el")
+            dual_links = bool(
+                dual_axis_link_active(self.cfg)
+                and el_hw is not None
+                and az_enabled
+                and el_enabled
+            )
+        except Exception:
+            if mode in ("tcp", "udp"):
+                az_detail = f"{ip}:{port}"
+                el_detail = az_detail
+            else:
+                az_detail = normalize_com_port(
+                    str(hl.get("com_port", "") or "")
+                ).upper()
+                el_detail = az_detail
+            dual_links = False
+
+        # Sichtbarkeit: nur aktive Achsen; Dual-Link nur wenn AZ und EL aktiv.
+        show_dual = bool(dual_links)
+        show_az_row = bool(az_enabled)
+        show_el_row = bool(el_enabled and (show_dual or not az_enabled))
+        try:
+            az_row = getattr(self, "_hw_az_row_w", None)
+            if az_row is not None:
+                az_row.setVisible(show_az_row)
             el_row = getattr(self, "_hw_el_row_w", None)
             if el_row is not None:
-                el_row.setVisible(show_dual)
-            else:
-                self._hw_led_el_wrap.setVisible(show_dual)
-                self._lbl_hw_el_tag.setVisible(show_dual)
-                self.lbl_hw_el.setVisible(show_dual)
+                el_row.setVisible(show_el_row)
+            self._lbl_hw_az_tag.setVisible(show_dual)
+            # Bei nur-EL: Tag „EL“ anzeigen, damit klar ist was verbunden ist.
+            self._lbl_hw_el_tag.setVisible(show_el_row and (show_dual or not az_enabled))
         except Exception:
             pass
 
@@ -5952,10 +5994,15 @@ class MainWindow(QMainWindow):
         if show_dual:
             self.lbl_hw.setText(_hw_text(hw_on, az_detail))
             self.lbl_hw_el.setText(_hw_text(el_on, el_detail))
+        elif show_el_row and not show_az_row:
+            # Nur EL aktiv → LED/Text der EL-Zeile, kein AZ-Offline
+            self.lbl_hw.setText("")
+            detail = el_detail if mode in ("tcp", "udp") else com_disp
+            self.lbl_hw_el.setText(_hw_text(el_on, detail))
         else:
             self.lbl_hw_el.setText("")
             detail = az_detail if mode in ("tcp", "udp") else com_disp
-            self.lbl_hw.setText(_hw_text(hw_on, detail))
+            self.lbl_hw.setText(_hw_text(hw_on, detail) if show_az_row else "")
 
         try:
             self._lbl_srv_ucxlog_suffix.setText(

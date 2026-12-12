@@ -40,6 +40,22 @@ ENCODER_TYPE_CHOICES: tuple[tuple[int, str], ...] = (
     (2, "setup.enc_2"),
     (3, "setup.enc_3"),
     (4, "setup.enc_4"),
+    (5, "setup.enc_5"),
+)
+
+# Typ-5 (HH12) Inklinometer-Befehle: Teilmenge der SETINC*/GETINC*-Familie.
+_TYPE5_INC_CMDS: frozenset[str] = frozenset(
+    {
+        "GETINCDG",
+        "SETINCINVROT",
+        "GETINCINVROT",
+        "SETINCMOUNT",
+        "GETINCMOUNT",
+        "SETINCCAL",
+        "GETINCCAL",
+        "SETINCLIM180",
+        "GETINCLIM180",
+    }
 )
 
 # SET*-Reihenfolge der Drive-Seite (Werte kommen aus UI / drive_defaults).
@@ -93,7 +109,7 @@ def parse_encoder_type(value: object) -> Optional[int]:
         v = int(float(str(value or "").strip().replace(",", ".").split(";")[0]))
     except Exception:
         return None
-    return v if v in (1, 2, 3, 4) else None
+    return v if v in (1, 2, 3, 4, 5) else None
 
 
 def parse_endstc(value: object) -> Optional[int]:
@@ -102,6 +118,28 @@ def parse_endstc(value: object) -> Optional[int]:
     except Exception:
         return None
     return v if v in (0, 1, 2) else None
+
+
+def is_abs_encoder(enc_type: Optional[int]) -> bool:
+    """Absolut-Sensor ohne Homing: Typ 3 (SSI), 4 (Inklinometer), 5 (HH12)."""
+    return enc_type in (3, 4, 5)
+
+
+def is_inclinometer_type(enc_type: Optional[int]) -> bool:
+    """Inklinometer-Familie: Typ 4 (IIS2) und Typ 5 (HH12)."""
+    return enc_type in (4, 5)
+
+
+def inc_cmd_allowed(enc_type: Optional[int], cmd: str) -> bool:
+    """True wenn der INC*-Befehl für diesen Encoder-Typ sinnvoll ist."""
+    name = str(cmd or "").strip().upper()
+    if not name or "INC" not in name:
+        return False
+    if enc_type == 4:
+        return name.startswith(("SETINC", "GETINC"))
+    if enc_type == 5:
+        return name in _TYPE5_INC_CMDS
+    return False
 
 
 def weather_allowed(enc_type: Optional[int]) -> bool:
@@ -114,19 +152,19 @@ def wind_alerts_allowed(enc_type: Optional[int]) -> bool:
 
 
 def jog_allowed(enc_type: Optional[int], endstc: Optional[int] = None) -> bool:
-    """Setup-JOG zur Richtungsprüfung: Typ 1–4 (Endschalter-Anzahl egal)."""
+    """Setup-JOG zur Richtungsprüfung: Typ 1–5 (Endschalter-Anzahl egal)."""
     _ = endstc
-    return enc_type in (1, 2, 3, 4)
+    return enc_type in (1, 2, 3, 4, 5)
 
 
 def enc_inv_allowed(enc_type: Optional[int]) -> bool:
-    """SETENCINV nur Typ 1/2/3 (Typ 4 → NAK ENCTYPE / SETINC*)."""
+    """SETENCINV nur Typ 1/2/3 (Typ 4/5 → NAK ENCTYPE / SETINC*)."""
     return enc_type in (1, 2, 3)
 
 
 def mot_inv_allowed(enc_type: Optional[int]) -> bool:
     """SETMOTINV für alle bekannten Encoder-Typen."""
-    return enc_type in (1, 2, 3, 4)
+    return enc_type in (1, 2, 3, 4, 5)
 
 
 def endstat_ui_allowed(endstc: Optional[int]) -> bool:
@@ -148,15 +186,21 @@ def manual_setref_allowed(enc_type: Optional[int], endstc: Optional[int]) -> boo
 
 
 def setenczero_primary(enc_type: Optional[int]) -> bool:
+    """SETENCZERO als Hauptaktion (SSI Typ 3)."""
     return enc_type == 3
 
 
+def setenczero_allowed(enc_type: Optional[int]) -> bool:
+    """SETENCZERO: Typ 3 (SSI Soft-Zero) und Typ 5 (HH12 Soft-Zero)."""
+    return enc_type in (3, 5)
+
+
 def inclinometer_cal_allowed(enc_type: Optional[int]) -> bool:
-    return enc_type == 4
+    return is_inclinometer_type(enc_type)
 
 
 def zero_ref_step_allowed(enc_type: Optional[int]) -> bool:
-    """Nullpunkt & Referenz: bei Typ 4 (Inklinometer) nicht nötig — absoluter Sensor."""
+    """Nullpunkt & Referenz: bei Typ 4 (IIS2) nicht nötig; Typ 5 braucht Soft-Zero."""
     return enc_type != 4
 
 
@@ -172,7 +216,7 @@ def antenna_names_allowed(
 
 
 def endstc_recommendation(enc_type: Optional[int]) -> int:
-    if enc_type in (3, 4):
+    if is_abs_encoder(enc_type):
         return 0
     if enc_type in (1, 2):
         return 2
@@ -180,24 +224,31 @@ def endstc_recommendation(enc_type: Optional[int]) -> int:
 
 
 def endstc_choices(enc_type: Optional[int]) -> tuple[int, ...]:
-    if enc_type == 4:
+    if enc_type in (4, 5):
         return (0, 2)
     if enc_type == 3:
         return (0,)
     return (0, 1, 2)
 
 
+def rotor_type_choices(enc_type: Optional[int]) -> tuple[int, ...]:
+    """Erlaubte SETROTORTYPE-Werte. Typ 5 (HH12): nur 90°/180°."""
+    if enc_type == 5:
+        return (2, 3)
+    return (1, 2, 3)
+
+
 def drive_defaults(enc_type: Optional[int], axis: str) -> dict:
     """UI-Vorschläge für die DRIVE-Seite."""
     ax = str(axis or "").strip().lower()
-    arrtol = 1.0 if enc_type in (3, 4) else 0.25
-    if ax == "el":
-        if enc_type == 4:
-            max_dg = 90.0
-            rotor_type = 2
-        else:
-            max_dg = 180.0
-            rotor_type = 3
+    arrtol = 1.0 if is_abs_encoder(enc_type) else 0.25
+    if is_inclinometer_type(enc_type):
+        # Typ 4/5: 90° (Rotortyp 2) — auch wenn versehentlich auf AZ gewählt.
+        max_dg = 90.0
+        rotor_type = 2
+    elif ax == "el":
+        max_dg = 180.0
+        rotor_type = 3
     else:
         max_dg = 360.0
         rotor_type = 1

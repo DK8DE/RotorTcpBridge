@@ -141,8 +141,10 @@ class StatisticsWindow(QDialog):
         super().closeEvent(event)
 
     def _update_el_visibility(self) -> None:
-        """EL-Zeile anzeigen/ausblenden je nach enable_el."""
+        """AZ/EL-Zeilen anzeigen/ausblenden je nach enable_az / enable_el."""
+        az_on = bool(getattr(self.ctrl, "enable_az", True))
         el_on = bool(getattr(self.ctrl, "enable_el", False))
+        self.gb_az.setVisible(az_on)
         self.gb_el.setVisible(el_on)
 
     def refresh_rotor_ids(self) -> None:

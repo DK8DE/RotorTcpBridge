@@ -1739,12 +1739,19 @@ class _NetworkDiscoverDialog(_BusyProgressMixin, QDialog):
                 self.tbl.setItem(row, 4, QTableWidgetItem((new_ip or old_ip) or "—"))
             self.ip_set_done.emit(dev, old_ip, new_ip)
             self._lbl.setText(t("settings.network_discover_set_ip_ok", ip=new_ip or old_ip))
-            if str(getattr(self, "_pending_wifi_mode", "")).upper() == "STA":
+            sta_handoff = bool(
+                str(getattr(self, "_pending_wifi_mode", "")).upper() == "STA"
+                or (isinstance(res, dict) and res.get("sta_handoff"))
+            )
+            if sta_handoff:
                 self._finish_set_ip_ui()
                 QMessageBox.information(
                     self,
                     t("settings.network_discover_title"),
-                    t("settings.network_discover_set_ip_ok_detail_dk8de", ip=new_ip or old_ip),
+                    t(
+                        "settings.network_discover_set_ip_ok_detail_dk8de_sta",
+                        ip=new_ip or old_ip,
+                    ),
                 )
                 return
             self._start_wait_host(
@@ -1754,6 +1761,31 @@ class _NetworkDiscoverDialog(_BusyProgressMixin, QDialog):
             )
 
     def _on_set_ip_err(self, msg: str) -> None:
+        # SoftAP→STA: Verbindungsabbruch nach WIFIMODE=STA ist erwartet
+        err = str(msg or "")
+        if "WIFIMODE=STA" in err.upper() or (
+            "KEINE AT-ANTWORT" in err.upper() and "WIFIMODE" in err.upper()
+        ):
+            new_ip = str(getattr(self, "_pending_ip", "") or "")
+            dev = getattr(self, "_pending_dev", None)
+            if isinstance(dev, Dk8deDevice) and new_ip:
+                old_ip = str(dev.ip or "")
+                dev.ip = new_ip
+                row = self._row_index_for_dev(dev)
+                if row >= 0:
+                    self.tbl.setItem(row, 4, QTableWidgetItem(new_ip))
+                self.ip_set_done.emit(dev, old_ip, new_ip)
+            self._finish_set_ip_ui()
+            self._lbl.setText(t("settings.network_discover_set_ip_ok", ip=new_ip or "—"))
+            QMessageBox.information(
+                self,
+                t("settings.network_discover_title"),
+                t(
+                    "settings.network_discover_set_ip_ok_detail_dk8de_sta",
+                    ip=new_ip or "—",
+                ),
+            )
+            return
         self._finish_set_ip_ui()
         self._lbl.setText(t("settings.network_status_error", err=msg))
         QMessageBox.warning(
